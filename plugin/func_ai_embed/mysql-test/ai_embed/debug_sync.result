@@ -1,0 +1,30 @@
+set @vectors_before=(select variable_value from information_schema.session_status where variable_name='Ai_embed_vectors_generated');
+set debug_sync='ai_embed_check_killed SIGNAL callback WAIT_FOR killed';
+select ai_embed('', 'mock/ada');
+connect con1, localhost, root;
+set debug_sync='now WAIT_FOR callback';
+kill query $connection_id;
+set debug_sync='now SIGNAL killed';
+connection default;
+ERROR 70100: Query execution was interrupted
+set debug_sync='RESET';
+select variable_value-@vectors_before as vectors_generated from information_schema.session_status where variable_name='Ai_embed_vectors_generated';
+vectors_generated
+0
+select hex(ai_embed('', 'mock/ada')) as embedding;
+embedding
+0000803F
+set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.profiles."mock/ada".request_timeout', 1);
+set debug_sync='ai_embed_check_killed SIGNAL callback WAIT_FOR timed_out';
+select ai_embed('', 'mock/ada');
+connection con1;
+set debug_sync='now WAIT_FOR callback';
+do sleep(2);
+set debug_sync='now SIGNAL timed_out';
+connection default;
+ERROR HY000: AI_EMBED: HTTP request to embedding service failed (curl error 28) - <libcurl diagnostic>
+set debug_sync='RESET';
+select hex(ai_embed('', 'mock/ada')) as embedding;
+embedding
+0000803F
+disconnect con1;

@@ -913,6 +913,8 @@ protected:
 public:
   ErrConvString(const char *str_arg, size_t len_arg, CHARSET_INFO *cs_arg)
     : ErrConv(), str(str_arg), len(len_arg), cs(cs_arg) {}
+  ErrConvString(const LEX_CSTRING &str_arg, CHARSET_INFO *cs_arg)
+    : ErrConvString(str_arg.str, str_arg.length, cs_arg) {}
   ErrConvString(const char *str_arg, CHARSET_INFO *cs_arg)
     : ErrConv(), str(str_arg), len(strlen(str_arg)), cs(cs_arg) {}
   ErrConvString(const String *s)

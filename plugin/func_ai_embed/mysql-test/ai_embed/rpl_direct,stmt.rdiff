@@ -1,0 +1,47 @@
+--- rpl_direct.result
++++ rpl_direct,stmt.reject
+@@ -1,12 +1,20 @@
+ include/master-slave.inc
+ [connection master]
+ set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.profiles."mock/ada".model', 'vcol/ada');
++call mtr.add_suppression('Unsafe statement written to the binary log using statement format.*system function');
+ set @calls_before=(select variable_value from information_schema.session_status where variable_name='Ai_embed_calls');
+ connection slave;
++include/stop_slave.inc
++set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.profiles."mock/ada".model', 'vcol/ada');
++set global ai_embed_profiles=@@session.ai_embed_profiles;
++call mtr.add_suppression('Unsafe statement written to the binary log using statement format.*system function');
++include/start_slave.inc
+ set @calls_before=(select variable_value from information_schema.session_status where variable_name='Ai_embed_calls');
+ connection master;
+ create table t1 (id int primary key, embedding vector(2));
+ insert into t1 values (1, ai_embed('abc', 'mock/ada'));
++Warnings:
++Note	1592	Unsafe statement written to the binary log using statement format since BINLOG_FORMAT = STATEMENT. Statement is unsafe because it uses a system function that may return a different value on the slave
+ select variable_value-@calls_before as calls from information_schema.session_status where variable_name='Ai_embed_calls';
+ calls
+ 1
+@@ -19,9 +27,11 @@
+ 1	000040400000803F
+ select variable_value-@calls_before as calls from information_schema.session_status where variable_name='Ai_embed_calls';
+ calls
+-0
++1
+ connection master;
+ update t1 set embedding=ai_embed('abbc', 'mock/ada') where id=1;
++Warnings:
++Note	1592	Unsafe statement written to the binary log using statement format since BINLOG_FORMAT = STATEMENT. Statement is unsafe because it uses a system function that may return a different value on the slave
+ select variable_value-@calls_before as calls from information_schema.session_status where variable_name='Ai_embed_calls';
+ calls
+ 2
+@@ -34,8 +44,9 @@
+ 1	000080400000803F
+ select variable_value-@calls_before as calls from information_schema.session_status where variable_name='Ai_embed_calls';
+ calls
+-0
++2
+ connection master;
+ drop table t1;
+ connection slave;
++set global ai_embed_profiles=default;
+ include/rpl_end.inc

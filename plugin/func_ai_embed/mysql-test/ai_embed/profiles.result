@@ -1,0 +1,279 @@
+set ai_embed_profiles=NULL;
+set ai_embed_profiles='';
+set ai_embed_profiles='{}   ';
+set ai_embed_profiles='{"profiles":{}}';
+# Profile selection
+select ai_embed('abc', NULL);
+ERROR HY000: AI_EMBED: No default profile is configured
+select ai_embed('abc');
+ERROR HY000: AI_EMBED: No default profile is configured
+select ai_embed('abc', 'missing');
+ERROR HY000: AI_EMBED: Unknown profile 'missing'
+select ai_embed('abc', '');
+ERROR HY000: AI_EMBED: Unknown profile ''
+set ai_embed_profiles='{
+  "default_profile": "P",
+  "profiles": {
+    "p": {
+      "model": "",
+      "max_source_size": 0,
+      "max_response_size": 31,
+      "url": "http://127.0.0.1:$OPENAI_PORT/v1/embeddings",
+      "api": "openai"
+    },
+    "P": {
+      "model": "",
+      "max_source_size": 2,
+      "max_response_size": 31,
+      "url": "http://127.0.0.1:$OPENAI_PORT/v1/embeddings",
+      "api": "openai"
+    }
+  }
+}';
+create table t1 (id int primary key, doc varchar(20) character set utf8mb4,
+profile varchar(20) character set utf8mb4);
+insert t1 values (1, '', 'p'), (2, _utf8mb4 0xc3a9, 'P'),
+(3, _utf8mb4 0xc3a9, NULL), (4, NULL, 'p');
+select id, hex(ai_embed(doc, profile)) as embedding from t1 order by id;
+id	embedding
+1	0000803F
+2	0000803F
+3	0000803F
+4	NULL
+drop table t1;
+select hex(ai_embed('')) as embedding;
+embedding
+0000803F
+select hex(ai_embed('', NULL)) as embedding;
+embedding
+0000803F
+select ai_embed('', (select 'P' union all select 'P'));
+ERROR 21000: Subquery returns more than 1 row
+select ai_embed((select '' union all select ''), NULL);
+ERROR 21000: Subquery returns more than 1 row
+set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.profiles.P.max_source_size', 1);
+select hex(ai_embed(_latin1 0xe9, 'P')) as embedding;
+embedding
+0000803F
+select hex(ai_embed(_utf8mb4 0xc3a9, 'P')) as embedding;
+ERROR HY000: AI_EMBED: Source data exceeds the size limit of 1 bytes
+create function change_profiles() returns varchar(1) character set latin1
+begin
+set session ai_embed_profiles=json_set(@@ai_embed_profiles, '$.profiles.P.max_source_size', 0, '$.default_profile', 'p');
+return _latin1 0xe9;
+end|
+select id, hex(ai_embed(change_profiles())) as embedding
+from (select 1 as id union all select 2) as t1 order by id;
+id	embedding
+1	0000803F
+2	0000803F
+select ai_embed(_latin1 0xe9);
+ERROR HY000: AI_EMBED: Source data exceeds the size limit of 0 bytes
+drop function change_profiles;
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","api_key":"\\u0041z09-._~+/=="}}}';
+set ai_embed_profiles=json_set(@@ai_embed_profiles,
+'$.profiles."mock/small".api_key', 'Az09-._~+/==',
+'$.profiles."mock/small".max_response_size', 29,
+'$.profiles."mock/ada".max_response_size', 31);
+create table t1 (id int primary key, source varchar(20),
+profile varchar(20));
+insert t1 values (1, 'abc', 'mock/small'), (2, '', 'mock/ada'),
+(3, 'abc', 'mock/small');
+select id, hex(ai_embed(source, profile)) as embedding from t1 order by id;
+id	embedding
+1	00000040
+2	0000803F
+3	00000040
+drop table t1;
+# Profile limits
+set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.profiles."mock/error"', json_set(json_extract(@@ai_embed_profiles, '$.profiles."mock/ada"'), '$.max_source_size', 2, '$.max_response_size', 30));
+select ai_embed('abc', 'mock/error');
+ERROR HY000: AI_EMBED: Source data exceeds the size limit of 2 bytes
+select ai_embed('', 'mock/error');
+ERROR HY000: AI_EMBED: Embedding service response reached the size limit of 30 bytes
+set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.profiles."mock/error".max_source_size', 0, '$.profiles."mock/error".max_response_size', 0, '$.profiles."mock/error".request_timeout', 0);
+select ai_embed('a', 'mock/error');
+ERROR HY000: AI_EMBED: Source data exceeds the size limit of 0 bytes
+select ai_embed('', 'mock/error');
+ERROR HY000: AI_EMBED: Embedding service response reached the size limit of 0 bytes
+set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.profiles."mock/error".max_source_size', 4294967295, '$.profiles."mock/error".max_response_size', 2147483647, '$.profiles."mock/error".request_timeout', 2147482);
+# Prepared statements
+set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.default_profile', 'mock/ada', '$.profiles."mock/error".max_source_size', 0, '$.profiles."mock/error".max_response_size', 31);
+prepare stmt from 'select hex(ai_embed(?, ?)) as embedding';
+execute stmt using '', NULL;
+embedding
+0000803F
+execute stmt using _utf8mb4 0xc3a9, 'mock/error';
+ERROR HY000: AI_EMBED: Source data exceeds the size limit of 0 bytes
+set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.profiles."mock/error".max_source_size', 2);
+execute stmt using _utf8mb4 0xc3a9, 'mock/error';
+embedding
+0000803F
+deallocate prepare stmt;
+set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.default_profile', 'mock/error', '$.profiles."mock/error".max_response_size', 30);
+prepare stmt from 'select hex(ai_embed(?)) as embedding';
+set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.default_profile', 'mock/ada');
+execute stmt using '';
+embedding
+0000803F
+set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.default_profile', 'mock/error');
+execute stmt using '';
+ERROR HY000: AI_EMBED: Embedding service response reached the size limit of 30 bytes
+deallocate prepare stmt;
+set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.profiles."mock/error".max_response_size', 31);
+prepare stmt from 'select hex(ai_embed('''', ''mock/error'')) as embedding';
+set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.profiles."mock/error".max_response_size', 30);
+execute stmt;
+ERROR HY000: AI_EMBED: Embedding service response reached the size limit of 30 bytes
+set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.profiles."mock/error".max_response_size', 31);
+execute stmt;
+embedding
+0000803F
+set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.profiles."mock/error".max_response_size', 1024);
+set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.profiles."mock/error".model', 'wrong-model-name');
+execute stmt;
+ERROR HY000: AI_EMBED: Embedding service returned an error (HTTP status 404) - The model `wrong-model-name` does not exist or you do not have access to it.
+set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.profiles."mock/error".model', 'text-embedding-ada-002');
+execute stmt;
+embedding
+0000803F
+deallocate prepare stmt;
+set ai_embed_profiles=json_remove(@@ai_embed_profiles, '$.default_profile');
+set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.profiles.snapshot',
+json_set(json_extract(@@ai_embed_profiles, '$.profiles."mock/ada"'),
+'$.max_source_size', 1), '$.default_profile', 'snapshot');
+create table t1 (doc varchar(1) character set latin1);
+insert t1 values (_latin1 X'E9'), (_latin1 X'E9');
+create function change_profiles() returns int deterministic
+begin
+set session ai_embed_profiles=json_set(@@ai_embed_profiles,
+'$.profiles.snapshot.max_source_size', 0);
+return 1;
+end|
+set statement optimizer_switch='derived_merge=off,condition_pushdown_for_derived=off'
+for select count(*) as rows_found from (select doc from t1) as d
+where change_profiles() and ai_embed(d.doc) is not null;
+rows_found
+2
+set ai_embed_profiles=json_set(@@ai_embed_profiles,
+'$.profiles.snapshot.max_source_size', 1);
+set statement optimizer_switch='derived_merge=off,condition_pushdown_for_derived=on'
+for select count(*) as rows_found from (select doc from t1) as d
+where change_profiles() and ai_embed(d.doc) is not null;
+rows_found
+2
+set ai_embed_profiles=json_set(@@ai_embed_profiles,
+'$.profiles.snapshot.max_source_size', 1);
+lock tables t1 read;
+execute immediate 'select count(*) as rows_found from t1 where change_profiles() and ai_embed(doc) is not null';
+rows_found
+2
+unlock tables;
+drop function change_profiles;
+drop table t1;
+set ai_embed_profiles=json_remove(@@ai_embed_profiles, '$.profiles.snapshot', '$.default_profile');
+# Invalid profile configuration
+set @saved_character_set_results=@@character_set_results;
+set character_set_results=utf8mb4;
+set ai_embed_profiles='{';
+ERROR HY000: AI_EMBED: Profiles contain malformed JSON
+set ai_embed_profiles='{} {}';
+ERROR HY000: AI_EMBED: Profiles contain malformed JSON
+set ai_embed_profiles='[]';
+ERROR HY000: AI_EMBED: Profiles configuration must be a JSON object
+set ai_embed_profiles='{"Profiles":{}}';
+ERROR HY000: AI_EMBED: Unknown profiles member 'Profiles'
+set ai_embed_profiles='{"profiles":{},"\\u0070rofiles":{}}';
+ERROR HY000: AI_EMBED: Duplicate member 'profiles'
+set ai_embed_profiles='{"profiles":[]}';
+ERROR HY000: AI_EMBED: Member 'profiles' must be an object
+set ai_embed_profiles='{"profiles":{"":{}}}';
+ERROR HY000: AI_EMBED: Each profile must have a non-empty name and an object value
+set ai_embed_profiles='{"profiles":{"p":0}}';
+ERROR HY000: AI_EMBED: Each profile must have a non-empty name and an object value
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":""},"\\u0070":{}}}';
+ERROR HY000: AI_EMBED: Duplicate profile 'p'
+set ai_embed_profiles='{"profiles":{"p":{}}}';
+ERROR HY000: AI_EMBED: Profile 'p' requires member 'api'
+set ai_embed_profiles='{"profiles":{"p":{"api":null}}}';
+ERROR HY000: AI_EMBED: Member 'api' for profile 'p' must be a string
+set ai_embed_profiles='{"profiles":{"p":{"api":"","\\u0061pi":"openai"}}}';
+ERROR HY000: AI_EMBED: Duplicate member 'api' for profile 'p'
+set ai_embed_profiles='{"profiles":{"p":{"api":"OpenAI"}}}';
+ERROR HY000: AI_EMBED: Unknown API 'OpenAI' for profile 'p'
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai"}}}';
+ERROR HY000: AI_EMBED: Profile 'p' requires setting 'model'
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":null}}}';
+ERROR HY000: AI_EMBED: Setting 'model' for profile 'p' must be a string
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","url":0}}}';
+ERROR HY000: AI_EMBED: Setting 'url' for profile 'p' must be a string
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","api_key":false}}}';
+ERROR HY000: AI_EMBED: Setting 'api_key' for profile 'p' must be a string
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","\\u006dodel":""}}}';
+ERROR HY000: AI_EMBED: Duplicate setting 'model' for profile 'p'
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","max_source_size":0,"max_source_size":0}}}';
+ERROR HY000: AI_EMBED: Duplicate setting 'max_source_size' for profile 'p'
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","Model":""}}}';
+ERROR HY000: AI_EMBED: Unknown setting 'Model' for profile 'p'
+set ai_embed_profiles='{"profiles":{"\\u00e9":{"api":"openai","model":"","\\u00f6":1}}}';
+ERROR HY000: AI_EMBED: Unknown setting 'ö' for profile 'é'
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","max_source_size":"1"}}}';
+ERROR HY000: AI_EMBED: Setting 'max_source_size' for profile 'p' must be a non-negative integer within the supported range
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","max_source_size":-1}}}';
+ERROR HY000: AI_EMBED: Setting 'max_source_size' for profile 'p' must be a non-negative integer within the supported range
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","max_source_size":1.5}}}';
+ERROR HY000: AI_EMBED: Setting 'max_source_size' for profile 'p' must be a non-negative integer within the supported range
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","max_source_size":1e0}}}';
+ERROR HY000: AI_EMBED: Setting 'max_source_size' for profile 'p' must be a non-negative integer within the supported range
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","max_source_size":4294967296}}}';
+ERROR HY000: AI_EMBED: Setting 'max_source_size' for profile 'p' must be a non-negative integer within the supported range
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","max_source_size":18446744073709551616}}}';
+ERROR HY000: AI_EMBED: Setting 'max_source_size' for profile 'p' must be a non-negative integer within the supported range
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","max_response_size":2147483648}}}';
+ERROR HY000: AI_EMBED: Setting 'max_response_size' for profile 'p' must not exceed 2147483647 bytes
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","max_response_size":4294967296}}}';
+ERROR HY000: AI_EMBED: Setting 'max_response_size' for profile 'p' must be a non-negative integer within the supported range
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","request_timeout":"1"}}}';
+ERROR HY000: AI_EMBED: Setting 'request_timeout' for profile 'p' must be a non-negative integer within the supported range
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","request_timeout":-1}}}';
+ERROR HY000: AI_EMBED: Setting 'request_timeout' for profile 'p' must be a non-negative integer within the supported range
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","request_timeout":2147483}}}';
+ERROR HY000: AI_EMBED: Setting 'request_timeout' for profile 'p' must not exceed 2147482 seconds
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","request_timeout":4294967296}}}';
+ERROR HY000: AI_EMBED: Setting 'request_timeout' for profile 'p' must be a non-negative integer within the supported range
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","request_timeout":0,"request_timeout":0}}}';
+ERROR HY000: AI_EMBED: Duplicate setting 'request_timeout' for profile 'p'
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","api_key":"key value"}}}';
+ERROR HY000: AI_EMBED: Setting 'api_key' for profile 'p' must be a valid Bearer token
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","api_key":"key\\tvalue"}}}';
+ERROR HY000: AI_EMBED: Setting 'api_key' for profile 'p' must be a valid Bearer token
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","api_key":""}}}';
+ERROR HY000: AI_EMBED: Setting 'api_key' for profile 'p' must be a valid Bearer token
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","api_key":"key\\rInjected"}}}';
+ERROR HY000: AI_EMBED: Setting 'api_key' for profile 'p' must be a valid Bearer token
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","api_key":"key\\nInjected"}}}';
+ERROR HY000: AI_EMBED: Setting 'api_key' for profile 'p' must be a valid Bearer token
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","api_key":"key\\u0000suffix"}}}';
+ERROR HY000: AI_EMBED: Setting 'api_key' for profile 'p' must be a valid Bearer token
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","api_key":"\\u00e9"}}}';
+ERROR HY000: AI_EMBED: Setting 'api_key' for profile 'p' must be a valid Bearer token
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","api_key":"key=tail"}}}';
+ERROR HY000: AI_EMBED: Setting 'api_key' for profile 'p' must be a valid Bearer token
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","api_key":"="}}}';
+ERROR HY000: AI_EMBED: Setting 'api_key' for profile 'p' must be a valid Bearer token
+set ai_embed_profiles='{"default_profile":null}';
+ERROR HY000: AI_EMBED: Member 'default_profile' must be a string
+set ai_embed_profiles='{"default_profile":"","default_profile":""}';
+ERROR HY000: AI_EMBED: Duplicate member 'default_profile'
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":""}},"default_profile":"missing"}';
+ERROR HY000: AI_EMBED: Default profile 'missing' does not exist
+set ai_embed_profiles='{"profiles":{"\\u00e9-profile":{"api":"unknown\\u0000\\ud83d\\ude00-suffix"}}}';
+ERROR HY000: AI_EMBED: Unknown API 'unknown\0000?-suffix' for profile 'é-profile'
+set character_set_results=ascii;
+select ai_embed('', convert(_utf8mb4 0xc3a9f09f9880737566666978 using utf16));
+ERROR HY000: AI_EMBED: Unknown profile '\00E9?suffix'
+set character_set_results=utf8mb4;
+select hex(ai_embed('', 'mock/ada')) as embedding;
+embedding
+0000803F
+set character_set_results=@saved_character_set_results;

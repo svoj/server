@@ -1,0 +1,57 @@
+source include/master-slave.inc;
+source mock_profiles.inc;
+# Return distinct embeddings for the two profiles.
+set ai_embed_profiles=json_set(@@ai_embed_profiles,
+  '$.profiles."mock/ada".model', 'vcol/ada',
+  '$.profiles."mock/small".model', 'vcol/small');
+set @calls_before=(select variable_value from information_schema.session_status where variable_name='Ai_embed_calls');
+
+connection slave;
+# Statement replay needs profiles; ROW also recalculates STORED columns
+# due to MDEV-36892.
+source include/stop_slave.inc;
+source mock_profiles.inc;
+set ai_embed_profiles=json_set(@@ai_embed_profiles,
+  '$.profiles."mock/ada".model', 'vcol/ada',
+  '$.profiles."mock/small".model', 'vcol/small');
+set global ai_embed_profiles=@@session.ai_embed_profiles;
+source include/start_slave.inc;
+set @calls_before=(select variable_value from information_schema.session_status where variable_name='Ai_embed_calls');
+
+connection master;
+create table t1 (idx int, a text, b text, profile text,
+                 embedding vector(2) as (ai_embed(concat(a,b), profile)) stored);
+# Known issue: MIXED does not switch to ROW for generated-column calls.
+insert into t1 (idx, a, b, profile) values (1, 'a', 'bc', 'mock/ada');
+select variable_value-@calls_before as calls from information_schema.session_status where variable_name='Ai_embed_calls';
+select idx, a, b, profile, hex(embedding) as embedding from t1;
+
+sync_slave_with_master;
+select idx, a, b, profile, hex(embedding) as embedding from t1;
+select variable_value-@calls_before as calls from information_schema.session_status where variable_name='Ai_embed_calls';
+
+connection master;
+update t1 set profile='mock/small';
+select variable_value-@calls_before as calls from information_schema.session_status where variable_name='Ai_embed_calls';
+select idx, a, b, profile, hex(embedding) as embedding from t1;
+
+sync_slave_with_master;
+select idx, a, b, profile, hex(embedding) as embedding from t1;
+select variable_value-@calls_before as calls from information_schema.session_status where variable_name='Ai_embed_calls';
+
+connection master;
+# An unrelated update preserves the stored embedding.
+# MDEV-36892: ROW recomputes both row images on the slave.
+update t1 set idx=2;
+select variable_value-@calls_before as calls from information_schema.session_status where variable_name='Ai_embed_calls';
+select idx, a, b, profile, hex(embedding) as embedding from t1;
+
+sync_slave_with_master;
+select idx, a, b, profile, hex(embedding) as embedding from t1;
+select variable_value-@calls_before as calls from information_schema.session_status where variable_name='Ai_embed_calls';
+
+connection master;
+drop table t1;
+sync_slave_with_master;
+set global ai_embed_profiles=default;
+source include/rpl_end.inc;

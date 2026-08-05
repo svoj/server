@@ -1,0 +1,366 @@
+# Empty configurations are valid.
+set ai_embed_profiles=NULL;
+set ai_embed_profiles='';
+set ai_embed_profiles='{}   ';
+set ai_embed_profiles='{"profiles":{}}';
+
+
+--echo # Profile selection
+--error ER_UNKNOWN_ERROR
+select ai_embed('abc', NULL);
+
+--error ER_UNKNOWN_ERROR
+select ai_embed('abc');
+
+--error ER_UNKNOWN_ERROR
+select ai_embed('abc', 'missing');
+
+--error ER_UNKNOWN_ERROR
+select ai_embed('abc', '');
+
+
+# API may follow its settings, and profile names are case-sensitive.
+evalp set ai_embed_profiles='{
+  "default_profile": "P",
+  "profiles": {
+    "p": {
+      "model": "",
+      "max_source_size": 0,
+      "max_response_size": 31,
+      "url": "http://127.0.0.1:$OPENAI_PORT/v1/embeddings",
+      "api": "openai"
+    },
+    "P": {
+      "model": "",
+      "max_source_size": 2,
+      "max_response_size": 31,
+      "url": "http://127.0.0.1:$OPENAI_PORT/v1/embeddings",
+      "api": "openai"
+    }
+  }
+}';
+
+create table t1 (id int primary key, doc varchar(20) character set utf8mb4,
+                 profile varchar(20) character set utf8mb4);
+insert t1 values (1, '', 'p'), (2, _utf8mb4 0xc3a9, 'P'),
+                 (3, _utf8mb4 0xc3a9, NULL), (4, NULL, 'p');
+select id, hex(ai_embed(doc, profile)) as embedding from t1 order by id;
+drop table t1;
+
+# Omitted and NULL profile names use the default.
+select hex(ai_embed('')) as embedding;
+select hex(ai_embed('', NULL)) as embedding;
+
+# Argument errors must not be treated as NULL or fall back to the default.
+--error ER_SUBQUERY_NO_1_ROW
+select ai_embed('', (select 'P' union all select 'P'));
+
+--error ER_SUBQUERY_NO_1_ROW
+select ai_embed((select '' union all select ''), NULL);
+
+# Source limits count input bytes before conversion to UTF-8.
+set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.profiles.P.max_source_size', 1);
+select hex(ai_embed(_latin1 0xe9, 'P')) as embedding;
+--error ER_UNKNOWN_ERROR
+select hex(ai_embed(_utf8mb4 0xc3a9, 'P')) as embedding;
+
+# Keep one configuration snapshot while evaluating all rows of a SELECT.
+--delimiter |
+create function change_profiles() returns varchar(1) character set latin1
+begin
+  set session ai_embed_profiles=json_set(@@ai_embed_profiles, '$.profiles.P.max_source_size', 0, '$.default_profile', 'p');
+  return _latin1 0xe9;
+end|
+--delimiter ;
+select id, hex(ai_embed(change_profiles())) as embedding
+  from (select 1 as id union all select 2) as t1 order by id;
+
+--error ER_UNKNOWN_ERROR
+select ai_embed(_latin1 0xe9);
+drop function change_profiles;
+
+# API keys use Bearer token characters, including trailing padding.
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","api_key":"\\u0041z09-._~+/=="}}}';
+
+# Check authorization headers received by the service.
+source mock_profiles.inc;
+set ai_embed_profiles=json_set(@@ai_embed_profiles,
+  '$.profiles."mock/small".api_key', 'Az09-._~+/==',
+  '$.profiles."mock/small".max_response_size', 29,
+  '$.profiles."mock/ada".max_response_size', 31);
+
+# Switch authorization headers and response limits using the same context.
+create table t1 (id int primary key, source varchar(20),
+                 profile varchar(20));
+insert t1 values (1, 'abc', 'mock/small'), (2, '', 'mock/ada'),
+                 (3, 'abc', 'mock/small');
+select id, hex(ai_embed(source, profile)) as embedding from t1 order by id;
+drop table t1;
+
+--echo # Profile limits
+set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.profiles."mock/error"', json_set(json_extract(@@ai_embed_profiles, '$.profiles."mock/ada"'), '$.max_source_size', 2, '$.max_response_size', 30));
+--error ER_UNKNOWN_ERROR
+select ai_embed('abc', 'mock/error');
+
+# The response for an empty source is exactly 30 bytes.
+--error ER_UNKNOWN_ERROR
+select ai_embed('', 'mock/error');
+
+# Check limit boundaries without allocating large buffers or waiting.
+set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.profiles."mock/error".max_source_size', 0, '$.profiles."mock/error".max_response_size', 0, '$.profiles."mock/error".request_timeout', 0);
+--error ER_UNKNOWN_ERROR
+select ai_embed('a', 'mock/error');
+
+--error ER_UNKNOWN_ERROR
+select ai_embed('', 'mock/error');
+
+set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.profiles."mock/error".max_source_size', 4294967295, '$.profiles."mock/error".max_response_size', 2147483647, '$.profiles."mock/error".request_timeout', 2147482);
+
+
+--echo # Prepared statements
+# A parameterized profile uses the new source limit on the next execution.
+set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.default_profile', 'mock/ada', '$.profiles."mock/error".max_source_size', 0, '$.profiles."mock/error".max_response_size', 31);
+prepare stmt from 'select hex(ai_embed(?, ?)) as embedding';
+execute stmt using '', NULL;
+--error ER_UNKNOWN_ERROR
+execute stmt using _utf8mb4 0xc3a9, 'mock/error';
+set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.profiles."mock/error".max_source_size', 2);
+execute stmt using _utf8mb4 0xc3a9, 'mock/error';
+deallocate prepare stmt;
+
+set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.default_profile', 'mock/error', '$.profiles."mock/error".max_response_size', 30);
+prepare stmt from 'select hex(ai_embed(?)) as embedding';
+
+# Each execution uses the current default profile, including the first one.
+set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.default_profile', 'mock/ada');
+execute stmt using '';
+
+set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.default_profile', 'mock/error');
+--error ER_UNKNOWN_ERROR
+execute stmt using '';
+deallocate prepare stmt;
+
+# A constant profile name also refreshes its settings after PREPARE.
+set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.profiles."mock/error".max_response_size', 31);
+prepare stmt from 'select hex(ai_embed('''', ''mock/error'')) as embedding';
+set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.profiles."mock/error".max_response_size', 30);
+--error ER_UNKNOWN_ERROR
+execute stmt;
+
+set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.profiles."mock/error".max_response_size', 31);
+execute stmt;
+
+# Each execution sends the current model for a constant profile name.
+set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.profiles."mock/error".max_response_size', 1024);
+set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.profiles."mock/error".model', 'wrong-model-name');
+--error ER_UNKNOWN_ERROR
+execute stmt;
+
+set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.profiles."mock/error".model', 'text-embedding-ada-002');
+execute stmt;
+deallocate prepare stmt;
+set ai_embed_profiles=json_remove(@@ai_embed_profiles, '$.default_profile');
+
+
+# Condition pushdown must preserve the original configuration snapshot.
+set ai_embed_profiles=json_set(@@ai_embed_profiles, '$.profiles.snapshot',
+  json_set(json_extract(@@ai_embed_profiles, '$.profiles."mock/ada"'),
+           '$.max_source_size', 1), '$.default_profile', 'snapshot');
+create table t1 (doc varchar(1) character set latin1);
+insert t1 values (_latin1 X'E9'), (_latin1 X'E9');
+
+--delimiter |
+create function change_profiles() returns int deterministic
+begin
+  set session ai_embed_profiles=json_set(@@ai_embed_profiles,
+    '$.profiles.snapshot.max_source_size', 0);
+  return 1;
+end|
+--delimiter ;
+
+set statement optimizer_switch='derived_merge=off,condition_pushdown_for_derived=off'
+for select count(*) as rows_found from (select doc from t1) as d
+where change_profiles() and ai_embed(d.doc) is not null;
+
+set ai_embed_profiles=json_set(@@ai_embed_profiles,
+  '$.profiles.snapshot.max_source_size', 1);
+# The pushed copy must use the same configuration snapshot.
+set statement optimizer_switch='derived_merge=off,condition_pushdown_for_derived=on'
+for select count(*) as rows_found from (select doc from t1) as d
+where change_profiles() and ai_embed(d.doc) is not null;
+
+# EXECUTE IMMEDIATE refixes the original Item after PREPARE.
+set ai_embed_profiles=json_set(@@ai_embed_profiles,
+  '$.profiles.snapshot.max_source_size', 1);
+# Make change_profiles() inexpensive during PREPARE.
+lock tables t1 read;
+execute immediate 'select count(*) as rows_found from t1 where change_profiles() and ai_embed(doc) is not null';
+unlock tables;
+drop function change_profiles;
+drop table t1;
+set ai_embed_profiles=json_remove(@@ai_embed_profiles, '$.profiles.snapshot', '$.default_profile');
+
+
+--echo # Invalid profile configuration
+set @saved_character_set_results=@@character_set_results;
+set character_set_results=utf8mb4;
+
+# Malformed JSON and a second root object.
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{} {}';
+
+# Configuration structure and member names.
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='[]';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"Profiles":{}}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{},"\\u0070rofiles":{}}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":[]}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"":{}}}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":0}}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":""},"\\u0070":{}}}';
+
+# API selection.
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{}}}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":null}}}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":"","\\u0061pi":"openai"}}}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":"OpenAI"}}}';
+
+# Required settings, types, duplicates and unknown settings.
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai"}}}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":null}}}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","url":0}}}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","api_key":false}}}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","\\u006dodel":""}}}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","max_source_size":0,"max_source_size":0}}}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","Model":""}}}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"\\u00e9":{"api":"openai","model":"","\\u00f6":1}}}';
+
+# Integer syntax and range.
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","max_source_size":"1"}}}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","max_source_size":-1}}}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","max_source_size":1.5}}}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","max_source_size":1e0}}}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","max_source_size":4294967296}}}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","max_source_size":18446744073709551616}}}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","max_response_size":2147483648}}}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","max_response_size":4294967296}}}';
+
+# The HTTP timeout is a non-negative integer in seconds.
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","request_timeout":"1"}}}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","request_timeout":-1}}}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","request_timeout":2147483}}}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","request_timeout":4294967296}}}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","request_timeout":0,"request_timeout":0}}}';
+
+# API keys must decode to non-empty Bearer tokens.
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","api_key":"key value"}}}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","api_key":"key\\tvalue"}}}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","api_key":""}}}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","api_key":"key\\rInjected"}}}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","api_key":"key\\nInjected"}}}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","api_key":"key\\u0000suffix"}}}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","api_key":"\\u00e9"}}}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","api_key":"key=tail"}}}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":"","api_key":"="}}}';
+
+# Default profile.
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"default_profile":null}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"default_profile":"","default_profile":""}';
+
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"p":{"api":"openai","model":""}},"default_profile":"missing"}';
+
+# Diagnostics preserve text after decoded NUL and supplementary characters.
+--error ER_UNKNOWN_ERROR
+set ai_embed_profiles='{"profiles":{"\\u00e9-profile":{"api":"unknown\\u0000\\ud83d\\ude00-suffix"}}}';
+
+set character_set_results=ascii;
+--error ER_UNKNOWN_ERROR
+select ai_embed('', convert(_utf8mb4 0xc3a9f09f9880737566666978 using utf16));
+set character_set_results=utf8mb4;
+
+# Failed assignments leave the existing profiles usable.
+select hex(ai_embed('', 'mock/ada')) as embedding;
+
+set character_set_results=@saved_character_set_results;

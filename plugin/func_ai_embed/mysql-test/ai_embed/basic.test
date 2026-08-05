@@ -1,0 +1,56 @@
+source mock_profiles.inc;
+
+# Available APIs are global, read-only and have no command-line option.
+select @@ai_embed_apis;
+select variable_scope, read_only, command_line_argument
+  from information_schema.system_variables where variable_name='AI_EMBED_APIS';
+--error ER_INCORRECT_GLOBAL_LOCAL_VAR
+set global ai_embed_apis='[]';
+--error ER_INCORRECT_GLOBAL_LOCAL_VAR
+set session ai_embed_apis='[]';
+
+# UTF-8, JSON escapes, and a model name that would inject an input field
+# if copied into the JSON body without escaping.
+set @source=_utf8mb4 0xc3a9225c0a0900f09f9880;
+set @profile=_utf8mb4 0xc3a9;
+set ai_embed_profiles=json_object(
+  'profiles', json_object(
+    'mock/ada', json_extract(@@ai_embed_profiles, '$.profiles."mock/ada"'),
+    'escaped', json_set(json_extract(@@ai_embed_profiles, '$.profiles."mock/ada"'),
+                        '$.model', 'model", "input": "abc'),
+    @profile, json_set(json_extract(@@ai_embed_profiles, '$.profiles."mock/ada"'),
+                       '$.model', @profile),
+    'empty', json_set(json_extract(@@ai_embed_profiles, '$.profiles."mock/ada"'),
+                      '$.model', '')));
+select hex(ai_embed(@source, 'escaped')) as embedding;
+select hex(ai_embed(_latin1 0xe9, _latin1 0xe9)) as embedding;
+select hex(ai_embed(convert(@source using utf16), convert(@profile using utf16))) as embedding;
+select hex(ai_embed('', 'empty')) as embedding;
+
+select ai_embed(NULL, 'empty') is null as is_null;
+
+# Evaluate each argument once.
+set @source_evaluations=0, @profile_evaluations=0;
+select hex(ai_embed(if((@source_evaluations:=@source_evaluations+1)=1, '', 'abc'),
+                    if((@profile_evaluations:=@profile_evaluations+1)=1, 'mock/ada', 'missing'))) as embedding;
+select @source_evaluations, @profile_evaluations;
+
+
+set @text="Copyright (c) 2019, MariaDB Corporation
+
+   This program is free software; you can redistribute it and/or modify
+   it under the terms of the GNU General Public License as published by
+   the Free Software Foundation; version 2 of the License.
+
+   This program is distributed in the hope that it will be useful,
+   but WITHOUT ANY WARRANTY; without even the implied warranty of
+   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+   GNU General Public License for more details.
+
+   You should have received a copy of the GNU General Public License
+   along with this program; if not, write to the Free Software
+   Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA";
+select vec_totext(ai_embed(@text, 'mock/ada'));
+
+# Greek source charset.
+select md5(ai_embed(convert(_utf8mb4 'Με τον όρο βάση δεδομένων εννοείται μια συλλογή από συστηματικά μορφοποιημένα δεδομένα στα οποία είναι δυνατή η ανάκτηση δεδομένων μέσω αναζήτησης κατ απαίτηση.' using greek), 'mock/ada')) as embedding;

@@ -1,0 +1,66 @@
+include/master-slave.inc
+[connection master]
+set ai_embed_profiles=json_set(@@ai_embed_profiles,
+'$.profiles."mock/ada".model', 'vcol/ada',
+'$.profiles."mock/small".model', 'vcol/small');
+set @calls_before=(select variable_value from information_schema.session_status where variable_name='Ai_embed_calls');
+connection slave;
+include/stop_slave.inc
+set ai_embed_profiles=json_set(@@ai_embed_profiles,
+'$.profiles."mock/ada".model', 'vcol/ada',
+'$.profiles."mock/small".model', 'vcol/small');
+set global ai_embed_profiles=@@session.ai_embed_profiles;
+include/start_slave.inc
+set @calls_before=(select variable_value from information_schema.session_status where variable_name='Ai_embed_calls');
+connection master;
+create table t1 (idx int, a text, b text, profile text,
+embedding vector(2) as (ai_embed(concat(a,b), profile)) stored);
+insert into t1 (idx, a, b, profile) values (1, 'a', 'bc', 'mock/ada');
+select variable_value-@calls_before as calls from information_schema.session_status where variable_name='Ai_embed_calls';
+calls
+1
+select idx, a, b, profile, hex(embedding) as embedding from t1;
+idx	a	b	profile	embedding
+1	a	bc	mock/ada	000040400000803F
+connection slave;
+select idx, a, b, profile, hex(embedding) as embedding from t1;
+idx	a	b	profile	embedding
+1	a	bc	mock/ada	000040400000803F
+select variable_value-@calls_before as calls from information_schema.session_status where variable_name='Ai_embed_calls';
+calls
+1
+connection master;
+update t1 set profile='mock/small';
+select variable_value-@calls_before as calls from information_schema.session_status where variable_name='Ai_embed_calls';
+calls
+2
+select idx, a, b, profile, hex(embedding) as embedding from t1;
+idx	a	b	profile	embedding
+1	a	bc	mock/small	0000404000000040
+connection slave;
+select idx, a, b, profile, hex(embedding) as embedding from t1;
+idx	a	b	profile	embedding
+1	a	bc	mock/small	0000404000000040
+select variable_value-@calls_before as calls from information_schema.session_status where variable_name='Ai_embed_calls';
+calls
+2
+connection master;
+update t1 set idx=2;
+select variable_value-@calls_before as calls from information_schema.session_status where variable_name='Ai_embed_calls';
+calls
+2
+select idx, a, b, profile, hex(embedding) as embedding from t1;
+idx	a	b	profile	embedding
+2	a	bc	mock/small	0000404000000040
+connection slave;
+select idx, a, b, profile, hex(embedding) as embedding from t1;
+idx	a	b	profile	embedding
+2	a	bc	mock/small	0000404000000040
+select variable_value-@calls_before as calls from information_schema.session_status where variable_name='Ai_embed_calls';
+calls
+2
+connection master;
+drop table t1;
+connection slave;
+set global ai_embed_profiles=default;
+include/rpl_end.inc
