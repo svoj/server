@@ -697,7 +697,7 @@ bool Item_func_json_exists::fix_length_and_dec(THD *thd)
 
 bool Item_func_json_exists::val_bool()
 {
-  json_path_step_t *tmp_ptr= NULL;
+  const json_path_step_t *tmp_ptr= NULL;
 
   String *js= args[0]->val_json(&tmp_js);
 
@@ -722,7 +722,7 @@ bool Item_func_json_exists::val_bool()
                   (const uchar *) js->ptr() + js->length());
 
   path.cur_step= &path.p.steps;
-  tmp_ptr= (json_path_step_t*)(path.cur_step->buffer);
+  tmp_ptr= reinterpret_cast<json_path_step_t*>(path.cur_step->buffer);
   if (json_find_path(&je, &path.p, &(tmp_ptr), &json_depth_array))
   {
     if (je.s.error)
@@ -810,7 +810,7 @@ bool Json_path_extractor::extract(MEM_ROOT *mem_root, String *str,
                                   const char *func_name, bool allow_wildcard)
 {
   String *js= item_js->val_json(&tmp_js);
-  json_path_step_t *tmp_ptr= NULL;
+  const json_path_step_t *tmp_ptr= NULL;
   int error= 0;
 
   if (!parsed)
@@ -851,7 +851,7 @@ bool Json_path_extractor::extract(MEM_ROOT *mem_root, String *str,
   str->set_charset(cs);
 
   cur_step= &p.steps;
-  tmp_ptr= (json_path_step_t*)(p.steps.buffer);
+  tmp_ptr= reinterpret_cast<const json_path_step_t*>(p.steps.buffer);
 continue_search:
   if (json_find_path(&je, &p, &tmp_ptr, array_counters))
     goto error_return;
@@ -1726,7 +1726,7 @@ int Item_func_json_contains::check_contains(json_engine_t *js,
 bool Item_func_json_contains::val_bool()
 {
   String *js= args[0]->val_json(&tmp_js);
-  json_path_step_t *tmp_ptr= NULL;
+  const json_path_step_t *tmp_ptr= NULL;
   int result;
 
   if ((null_value= args[0]->null_value))
@@ -1765,7 +1765,7 @@ bool Item_func_json_contains::val_bool()
       goto return_null;
 
     path.cur_step= &path.p.steps;
-    tmp_ptr= (json_path_step_t*)(path.p.steps.buffer);
+    tmp_ptr= reinterpret_cast<json_path_step_t*>(path.p.steps.buffer);
     if (json_find_path(&je, &path.p,
                        &tmp_ptr, &json_depth_array))
     {
@@ -2329,7 +2329,7 @@ bool Item_func_json_array_append::fix_length_and_dec(THD *thd)
 String *Item_func_json_array_append::val_str(String *str)
 {
   String *js= args[0]->val_json(&tmp_js);
-  json_path_step_t *tmp_ptr;
+  const json_path_step_t *tmp_ptr;
   uint n_arg, n_path;
   size_t str_rest_len;
   const uchar *ar_end;
@@ -2363,7 +2363,7 @@ String *Item_func_json_array_append::val_str(String *str)
     je.killed_ptr= (uint32_t *) &thd->killed;
 
     c_path->cur_step= &c_path->p.steps;
-    tmp_ptr= (json_path_step_t*)(c_path->p.steps.buffer);
+    tmp_ptr= reinterpret_cast<json_path_step_t*>(c_path->p.steps.buffer);
     if (json_find_path(&je, &c_path->p,
                        &tmp_ptr, &json_depth_array))
     {
@@ -2508,7 +2508,8 @@ String *Item_func_json_array_insert::val_str(String *str)
     je.killed_ptr= (uint32_t *) &thd->killed;
 
     c_path->cur_step= &c_path->p.steps;
-    json_path_step_t *tmp_step= (json_path_step_t*)(c_path->cur_step->buffer);
+    const json_path_step_t *tmp_step=
+      reinterpret_cast<json_path_step_t*>(c_path->cur_step->buffer);
     if (json_find_path(&je, &c_path->p, &tmp_step, &json_depth_array))
     {
       if (je.s.error)
@@ -3353,7 +3354,7 @@ bool Item_func_json_length::fix_length_and_dec(THD *thd)
 longlong Item_func_json_length::val_int()
 {
   String *js= args[0]->val_json(&tmp_js);
-  json_path_step_t *tmp_ptr= NULL;
+  const json_path_step_t *tmp_ptr= NULL;
   uint length= 0;
   int err;
 
@@ -3383,7 +3384,7 @@ longlong Item_func_json_length::val_int()
       goto null_return;
 
     path.cur_step= &path.p.steps;
-    tmp_ptr= (json_path_step_t*)(path.cur_step->buffer);
+    tmp_ptr= reinterpret_cast<const json_path_step_t*>(path.cur_step->buffer);
     if (json_find_path(&je, &path.p, &tmp_ptr, &json_depth_array))
     {
       if (je.s.error)
@@ -3611,7 +3612,7 @@ bool Item_func_json_insert::fix_length_and_dec(THD *thd)
 String *Item_func_json_insert::val_str(String *str)
 {
   String *js= args[0]->val_json(&tmp_js);
-  json_path_step_t *tmp_ptr= NULL;
+  const json_path_step_t *tmp_ptr= NULL;
   uint n_arg, n_path;
   json_string_t key_name;
   THD *thd= current_thd;
@@ -3899,7 +3900,7 @@ bool Item_func_json_remove::fix_length_and_dec(THD *thd)
 String *Item_func_json_remove::val_str(String *str)
 {
   String *js= args[0]->val_json(&tmp_js);
-  json_path_step_t *tmp_ptr= NULL;
+  const json_path_step_t *tmp_ptr= NULL;
   uint n_arg, n_path;
   json_string_t key_name;
   THD *thd= current_thd;
@@ -3964,7 +3965,7 @@ String *Item_func_json_remove::val_str(String *str)
     je.killed_ptr= (uint32_t *) &thd->killed;
 
     c_path->cur_step= &(c_path->p.steps);
-    tmp_ptr= (json_path_step_t*)(c_path->p.steps.buffer);
+    tmp_ptr= reinterpret_cast<const json_path_step_t*>(c_path->p.steps.buffer);
 
     if (json_find_path(&je, &c_path->p, &tmp_ptr, &json_depth_array))
     {
@@ -4160,7 +4161,7 @@ static int check_key_in_list(String *res,
 String *Item_func_json_keys::val_str(String *str)
 {
   String *js= args[0]->val_json(&tmp_js);
-  json_path_step_t *tmp_ptr= NULL;
+  const json_path_step_t *tmp_ptr= NULL;
   uint n_keys= 0;
 
   if ((args[0]->null_value))
@@ -4189,7 +4190,7 @@ String *Item_func_json_keys::val_str(String *str)
     goto null_return;
 
   path.cur_step= &path.p.steps;
-  tmp_ptr= (json_path_step_t*)(path.cur_step->buffer);
+  tmp_ptr= reinterpret_cast<const json_path_step_t*>(path.cur_step->buffer);
 
   if (json_find_path(&je, &path.p,
                      &tmp_ptr, &json_depth_array))
